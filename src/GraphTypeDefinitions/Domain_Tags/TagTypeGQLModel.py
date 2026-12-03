@@ -19,7 +19,7 @@ from uoishelpers.resolvers import (
 from src.GraphTypeDefinitions.ApplicationInfo import ApplicationInfo
 from src.GraphTypeDefinitions.BaseGQLModel import BaseGQLModel, IDType
 
-from .permissions import TAG_ADMIN_ROLES
+from .permissions import TAG_ADMIN_ROLES, TAG_RBACOBJECT_ID
 
 TagGQLModel = typing.Annotated['TagGQLModel', strawberry.lazy('.TagGQLModel')]
 TagInputFilter = typing.Annotated['TagInputFilter', strawberry.lazy('.TagGQLModel')]
@@ -89,6 +89,7 @@ class TagTypeMutation:
         extensions=[UserAbsoluteAccessControlExtension[InsertError, TagTypeGQLModel](roles=TAG_ADMIN_ROLES)],
     )
     async def tag_type_insert(self, info: ApplicationInfo, tag_type: TagTypeInsertGQLModel, user_roles: typing.List[dict]) -> typing.Union[TagTypeGQLModel, InsertError[TagTypeGQLModel]]:
+        tag_type.rbacobject_id = TAG_RBACOBJECT_ID
         service = info.ServiceCtx.Services.TagTypeService
         return await service.ExecuteServiceMethod(
             service.Create(ctx=info.ServiceCtx, entity=tag_type),

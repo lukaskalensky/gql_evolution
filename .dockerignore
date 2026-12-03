@@ -5,3 +5,8 @@ __pycache__
 .pytest_cache
 .mypy_cache
 .ruff_cache
+2.rocnik
+htmlcov
+.coverage
+.env
+tests

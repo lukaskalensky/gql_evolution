@@ -5,6 +5,7 @@ import re
 import shlex
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
 from pydantic_ai import RunContext
@@ -108,8 +109,81 @@ def normalize_tool_args(tool_name: str, raw: Any, schema: dict[str, Any]) -> Any
     return result
 
 
+# ------------------------------------------------------------------------------
+# Konce řádků CRLF (soubory z Windows)
+# ------------------------------------------------------------------------------
+
+
+def _to_crlf(text: str) -> str:
+    """Všechny konce řádků převede na CRLF (bez zdvojení již existujících \\r\\n)."""
+    return text.replace("\r\n", "\n").replace("\n", "\r\n")
+
+
+def _read_existing_text(workspace: Optional[Path], path: Any) -> Optional[str]:
+    """Obsah existujícího textového souboru uvnitř workspace, jinak None."""
+    if workspace is None or not isinstance(path, str) or not path:
+        return None
+    try:
+        root = workspace.resolve()
+        target = (root / path).resolve()
+        if not target.is_relative_to(root) or not target.is_file():
+            return None
+        return target.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+
+
+def adapt_line_endings(tool_name: str, args: Any, workspace: Optional[Path]) -> Any:
+    """
+    Model píše `old_text`/`new_text`/`content` vždy s LF. Knihovní `edit_file` ale hledá přesnou
+    shodu bez převodu konců řádků, takže v CRLF souboru selže ("old_text not found") a model pak
+    přepíše celý soubor přes `write_file` s LF (diff přes celý soubor).
+    Rozhoduje převažující styl souboru (CRLF, pokud má víc CRLF než samostatných LF):
+    - edit_file: když `old_text` v souboru není, ale jeho CRLF podoba ano, použije se CRLF podoba.
+      `new_text` se převede na CRLF vždy, když je `old_text` v souboru nalezen (i jednořádkový
+      `old_text` nahrazený víceřádkovým `new_text`), takže nové řádky nedostanou LF.
+    - write_file: přepis existujícího CRLF souboru se zapíše také s CRLF (srovná i smíšené konce).
+    Soubory s převahou LF zůstávají beze změny chování.
+    """
+    if tool_name not in ("edit_file", "write_file") or not isinstance(args, dict):
+        return args
+    text = _read_existing_text(workspace, args.get("path"))
+    if text is None:
+        return args
+    crlf_count = text.count("\r\n")
+    if crlf_count == 0 or crlf_count <= text.count("\n") - crlf_count:
+        return args  # soubor není převážně CRLF
+
+    if tool_name == "write_file":
+        content = args.get("content")
+        if isinstance(content, str):
+            return {**args, "content": _to_crlf(content)}
+        return args
+
+    result = dict(args)
+    pairs = [result]
+    if isinstance(result.get("replacements"), list):
+        result["replacements"] = [dict(item) if isinstance(item, dict) else item for item in result["replacements"]]
+        pairs += [item for item in result["replacements"] if isinstance(item, dict)]
+    for pair in pairs:
+        old, new = pair.get("old_text"), pair.get("new_text")
+        if not isinstance(old, str) or not old:
+            continue
+        if old not in text:
+            crlf_old = _to_crlf(old)
+            if crlf_old == old or crlf_old not in text:
+                continue  # nenalezeno ani v CRLF podobě: chybu nahlásí knihovna
+            pair["old_text"] = crlf_old
+        if isinstance(new, str):
+            pair["new_text"] = _to_crlf(new)
+    return result
+
+
+@dataclass
 class ToolArgsNormalizer(AbstractCapability):
     """Capability: před validací schématu opraví typické chyby v argumentech nástrojů."""
+
+    workspace: Optional[Path] = None  # kořen workspace; potřebný pro sladění konců řádků CRLF
 
     async def before_tool_validate(
         self,
@@ -120,9 +194,13 @@ class ToolArgsNormalizer(AbstractCapability):
         args: RawToolArgs,
     ) -> RawToolArgs:
         try:
-            return normalize_tool_args(call.tool_name, args, tool_def.parameters_json_schema or {})
+            args = normalize_tool_args(call.tool_name, args, tool_def.parameters_json_schema or {})
         except Exception:
-            return args  # normalizace nikdy nesmí způsobit selhání nástroje
+            pass  # normalizace nikdy nesmí způsobit selhání nástroje
+        try:
+            return adapt_line_endings(call.tool_name, args, self.workspace)
+        except Exception:
+            return args
 
 
 # ------------------------------------------------------------------------------

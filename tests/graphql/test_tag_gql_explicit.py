@@ -11,7 +11,7 @@ import uuid
 
 import pytest
 
-from src.GraphTypeDefinitions.Domain_Tags.permissions import TAG_ADMIN_ROLES
+from src.GraphTypeDefinitions.Domain_Tags.permissions import TAG_ADMIN_ROLES, TAG_RBACOBJECT_ID
 from src.ServiceDefinitions.Domain_Tags import ErrorCodes
 from tests.support.asserts import assert_delete, assert_insert, assert_read, assert_typename_with_error, assert_update
 
@@ -209,6 +209,30 @@ async def test_gql_tag_crud_explicit(SchemaExecutor, AsUser):
     assert updated["color"] == "#ff0000"
 
     assert_delete(await SchemaExecutor(TAG_DELETE, {"tag": {"id": tag["id"], "lastchange": updated["lastchange"]}}))
+    assert_delete(await SchemaExecutor(TAG_TYPE_DELETE, {"tagType": {"id": tag_type["id"], "lastchange": tag_type["lastchange"]}}))
+
+
+@pytest.mark.explicit
+@pytest.mark.asyncio
+async def test_gql_tag_insert_sets_university_rbacobject_explicit(SchemaExecutor, AsUser):
+    """Typy tagů i tagy jsou sdílený číselník -> RBAC objektem je Univerzita, ne autor."""
+    AsUser(ADMIN)
+    tag_type = await insert_tag_type(SchemaExecutor, name="pytest rbac type")
+    tag = await insert_tag(SchemaExecutor, name="pytest-rbac", typeId=tag_type["id"])
+
+    query = """
+    query Rbac($typeId: UUID!, $tagId: UUID!) {
+      tagTypeById(id: $typeId) { id rbacobjectId createdbyId }
+      tagById(id: $tagId) { id rbacobjectId createdbyId }
+    }
+    """
+    result = await SchemaExecutor(query, {"typeId": tag_type["id"], "tagId": tag["id"]})
+    assert result.get("errors") is None, result
+    for row in (result["data"]["tagTypeById"], result["data"]["tagById"]):
+        assert row["rbacobjectId"] == str(TAG_RBACOBJECT_ID)
+        assert row["rbacobjectId"] != row["createdbyId"]
+
+    assert_delete(await SchemaExecutor(TAG_DELETE, {"tag": {"id": tag["id"], "lastchange": tag["lastchange"]}}))
     assert_delete(await SchemaExecutor(TAG_TYPE_DELETE, {"tagType": {"id": tag_type["id"], "lastchange": tag_type["lastchange"]}}))
 
 

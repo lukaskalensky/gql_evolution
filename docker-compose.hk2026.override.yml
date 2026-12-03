@@ -1,0 +1,48 @@
+# Rozsireni stacku _uois/docker-compose.hk2026.yml o subgraf gql_evolution (Events + Tags).
+#
+# Pouziti (spoustet ve slozce _uois, cesta k tomuto souboru podle umisteni repozitare):
+#   docker compose -f docker-compose.hk2026.yml -f <cesta>/docker-compose.hk2026.override.yml up -d
+#
+# Image:
+#   - z Docker Hubu:   GQL_EVOLUTION_IMAGE=<dockerhub-user>/gql_evolution:latest docker compose ... up -d
+#   - lokalni build:   docker build -t gql_evolution:latest <cesta k repozitari>   (vychozi hodnota)
+
+services:
+  gql_evolution:
+    image: ${GQL_EVOLUTION_IMAGE:-gql_evolution:latest}
+    environment:
+      - POSTGRES_HOST=postgres_gql:5432
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=example
+      - POSTGRES_DB=data
+      - GQLUG_ENDPOINT_URL=http://gql_ug:8000/gql
+      - JWTPUBLICKEYURL=http://frontend:8000/oauth/publickey
+      - JWTRESOLVEUSERPATHURL=http://frontend:8000/oauth/userinfo
+      - DEMO=False
+      - DEMODATA=True
+    healthcheck:
+      test: "curl -f -H 'Content-Type: application/json' -X POST -d '{\"query\":\"query{__schema{types{name}}}\"}' http://localhost:8000/gql || exit 1"
+      interval: 60s
+      retries: 3
+      start_period: 60s
+      timeout: 10s
+    restart: on-failure:3
+    ports:
+      - 33007:8000
+    depends_on:
+      - postgres_gql
+
+  apollo:
+    # Prepisuje SERVICES z hk2026.yml: puvodni subgrafy + gql_evolution.
+    environment:
+      - |
+        SERVICES=
+        [
+          {"name": "ug", "url": "http://gql_ug:8000/gql"},
+          {"name": "office", "url": "http://gql_office:8000/gql"},
+          {"name": "granting", "url": "http://gql_granting:8000/gql"},
+          {"name": "projects", "url": "http://gql_projects:8000/gql"},
+          {"name": "evolution", "url": "http://gql_evolution:8000/gql"}
+        ]
+    depends_on:
+      - gql_evolution

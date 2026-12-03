@@ -128,7 +128,7 @@ def create_generic_agent(
     capabilities = [
         LocalWorkspace(workspace_path),
         Coder(),
-        ToolArgsNormalizer(),
+        ToolArgsNormalizer(workspace=workspace_path),
         ShellGuard(allow_dangerous=allow_dangerous, confirm=confirm, on_denied=on_denied),
     ]
     if result_chars > 0:

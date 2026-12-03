@@ -3,10 +3,17 @@ ARG PYTHON_VARIANT=bookworm
 FROM python:${PYTHON_VERSION}-${PYTHON_VARIANT}
 
 WORKDIR /app
+
+# Zavislosti serveru (FastAPI, uvicorn, pyjwt, ...). Balicky pydantic-ai slouzi jen
+# pro lokalni AI agenta (src/AgentDefinitions) a do image se neinstaluji.
 COPY pyproject.toml README.md requirements.txt ./
-COPY src ./src
 RUN python -m pip install --upgrade pip \
-    && python -m pip install --no-cache-dir -e .
+    && grep -v '^pydantic-ai' requirements.txt > requirements.docker.txt \
+    && python -m pip install --no-cache-dir -r requirements.docker.txt
+
+COPY src ./src
+COPY main.py ./
+RUN python -m pip install --no-cache-dir -e .
 
 RUN groupadd --system app \
     && useradd --system --gid app --home-dir /app --no-create-home --shell /usr/sbin/nologin app \
@@ -14,4 +21,7 @@ RUN groupadd --system app \
 
 USER app
 
-CMD ["python", "-c", "from src.GraphTypeDefinitions.schema import schema; print(schema.as_str())"]
+EXPOSE 8000
+
+# Federacni subgraf: GraphQL endpoint na /gql (viz main.py).
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

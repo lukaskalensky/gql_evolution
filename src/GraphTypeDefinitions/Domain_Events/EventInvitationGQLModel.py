@@ -49,7 +49,7 @@ class EventInvitationGQLModel(BaseGQLModel):
 
 @strawberry.interface(description='EventInvitation queries')
 class EventInvitationQuery:
-    event_invitation_by_id: typing.Optional[EventInvitationGQLModel] = strawberry.field(description='Invitation by id', permission_classes=[OnlyForAuthentized], resolver=EventInvitationGQLModel.load_with_loader)
+    event_invitation_by_id: typing.Optional[EventInvitationGQLModel] = strawberry.field(description='Invitation by id', permission_classes=[OnlyForAuthentized], resolver=EventInvitationGQLModel.load_by_id)
     event_invitation_page: typing.List[EventInvitationGQLModel] = strawberry.field(description='Selected invitations to events', permission_classes=[OnlyForAuthentized], resolver=PageResolver[EventInvitationGQLModel](whereType=EventInvitationInputFilter))
 
 

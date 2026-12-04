@@ -93,6 +93,19 @@ class BaseGQLModel:
         return cls.from_db(db_row) if db_row is not None else cls(id=_id)
 
     @classmethod
+    async def load_by_id(cls, info: ApplicationInfo, id: IDType):
+        """Resolver dotazu <entity>_by_id: neexistujici (napr. smazany) zaznam vraci null.
+
+        load_with_loader pri nenalezeni vraci "skorapku" s pouhym id, coz je zadouci pro
+        federaci (resolve_reference), ale ne pro primy dotaz z API.
+        """
+        _id = IDType(id) if isinstance(id, str) else id
+        if _id is None:
+            return None
+        db_row = await cls.getLoader(info).load(_id)
+        return cls.from_db(db_row) if db_row is not None else None
+
+    @classmethod
     async def resolve_reference(cls, info: ApplicationInfo, id: IDType, **otherData):
         loaded = await cls.load_with_loader(info=info, id=id)
         if loaded is None:

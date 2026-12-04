@@ -44,7 +44,7 @@ class TagEntityGQLModel(BaseGQLModel):
 
 @strawberry.interface(description='TagEntity queries')
 class TagEntityQuery:
-    tag_entity_by_id: typing.Optional[TagEntityGQLModel] = strawberry.field(description='Get a tag assignment by id', permission_classes=[OnlyForAuthentized], resolver=TagEntityGQLModel.load_with_loader)
+    tag_entity_by_id: typing.Optional[TagEntityGQLModel] = strawberry.field(description='Get a tag assignment by id', permission_classes=[OnlyForAuthentized], resolver=TagEntityGQLModel.load_by_id)
     tag_entity_page: typing.List[TagEntityGQLModel] = strawberry.field(description='Get a page of tag assignments (filter by entityId to get tags of an entity)', permission_classes=[OnlyForAuthentized], resolver=PageResolver[TagEntityGQLModel](whereType=TagEntityInputFilter))
 
 

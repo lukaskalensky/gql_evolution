@@ -238,6 +238,40 @@ async def test_gql_tag_insert_sets_university_rbacobject_explicit(SchemaExecutor
 
 @pytest.mark.explicit
 @pytest.mark.asyncio
+async def test_gql_tag_type_author_stamps_and_by_id_after_delete_explicit(SchemaExecutor, AsUser):
+    """createdbyId/changedbyId plni sluzba z prihlaseneho uzivatele; smazany zaznam je pres byId null."""
+    author = make_user(TAG_ADMIN_ROLES[0])
+    editor = make_user(TAG_ADMIN_ROLES[0])
+    query = """
+    query TagTypeAuthor($id: UUID!) {
+      tagTypeById(id: $id) { __typename id lastchange createdbyId changedbyId createdby { id } changedby { id } }
+    }
+    """
+
+    AsUser(author)
+    tag_type = await insert_tag_type(SchemaExecutor, name="pytest author type")
+    row = assert_read(await SchemaExecutor(query, {"id": tag_type["id"]}))
+    assert row["createdbyId"] == author["id"]
+    assert row["createdby"] == {"id": author["id"]}
+
+    AsUser(editor)
+    updated = assert_update(await SchemaExecutor(TAG_TYPE_UPDATE, {"tagType": {"id": tag_type["id"], "lastchange": row["lastchange"], "name": "pytest author type 2"}}))
+    row = assert_read(await SchemaExecutor(query, {"id": tag_type["id"]}))
+    assert row["createdbyId"] == author["id"]
+    assert row["changedbyId"] == editor["id"]
+    assert row["changedby"] == {"id": editor["id"]}
+
+    assert_delete(await SchemaExecutor(TAG_TYPE_DELETE, {"tagType": {"id": tag_type["id"], "lastchange": updated["lastchange"]}}))
+    after = await SchemaExecutor(query, {"id": tag_type["id"]})
+    assert after.get("errors") is None, after
+    assert after["data"]["tagTypeById"] is None
+
+    missing = await SchemaExecutor(query, {"id": str(uuid.uuid4())})
+    assert missing["data"]["tagTypeById"] is None
+
+
+@pytest.mark.explicit
+@pytest.mark.asyncio
 async def test_gql_tag_mutations_require_admin_role_explicit(SchemaExecutor, AsUser):
     AsUser(make_user("student"))
     denied = await SchemaExecutor(TAG_INSERT, {"tag": {"name": "pytest-denied"}})

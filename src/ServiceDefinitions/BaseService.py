@@ -74,10 +74,29 @@ class BaseService(typing.Generic[T]):
         return model
 
     @classmethod
+    def CurrentUserId(cls, ctx) -> uuid.UUID | None:
+        """Id prihlaseneho uzivatele z ServiceContext.user (plni ho WhoAmIExtension), jinak None."""
+        user = getattr(ctx, 'user', None)
+        user_id = user.get('id') if isinstance(user, dict) else getattr(user, 'id', None)
+        if not user_id:
+            return None
+        return uuid.UUID(user_id) if isinstance(user_id, str) else user_id
+
+    @classmethod
+    def StampAuthor(cls, ctx, entity, field_name: str) -> None:
+        """Doplni autora zmeny (createdby_id / changedby_id), pokud ho entita nese a neni zadany."""
+        if not hasattr(entity, field_name) or getattr(entity, field_name) is not None:
+            return
+        user_id = cls.CurrentUserId(ctx)
+        if user_id is not None:
+            setattr(entity, field_name, user_id)
+
+    @classmethod
     async def Create(cls, ctx, entity, extraAttributes=None) -> typing.Any:
         extraAttributes = extraAttributes or {}
         loader = await cls.getLoader(ctx)
         entity_with_id = cls.EnsureId(ctx, entity)
+        cls.StampAuthor(ctx, entity_with_id, 'createdby_id')
         return await loader.insert(entity=entity_with_id, extraAttributes=extraAttributes)
 
     @classmethod
@@ -94,6 +113,7 @@ class BaseService(typing.Generic[T]):
     async def Update(cls, ctx, entity, extraValues=None) -> typing.Any:
         extraValues = extraValues or {}
         loader = await cls.getLoader(ctx)
+        cls.StampAuthor(ctx, entity, 'changedby_id')
         return await loader.update(entity=entity, extraValues=extraValues)
 
     @classmethod

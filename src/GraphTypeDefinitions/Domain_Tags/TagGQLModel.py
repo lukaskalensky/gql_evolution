@@ -52,7 +52,7 @@ class TagGQLModel(BaseGQLModel):
 
 @strawberry.interface(description='Tag queries')
 class TagQuery:
-    tag_by_id: typing.Optional[TagGQLModel] = strawberry.field(description='Get a tag by id', permission_classes=[OnlyForAuthentized], resolver=TagGQLModel.load_with_loader)
+    tag_by_id: typing.Optional[TagGQLModel] = strawberry.field(description='Get a tag by id', permission_classes=[OnlyForAuthentized], resolver=TagGQLModel.load_by_id)
     tag_page: typing.List[TagGQLModel] = strawberry.field(description='Get a page of tags', permission_classes=[OnlyForAuthentized], resolver=PageResolver[TagGQLModel](whereType=TagInputFilter))
 
 

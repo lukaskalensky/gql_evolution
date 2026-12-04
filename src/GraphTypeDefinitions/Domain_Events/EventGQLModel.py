@@ -89,7 +89,7 @@ class EventGQLModel(BaseGQLModel):
 
 @strawberry.interface(description='Event queries')
 class EventQuery:
-    event_by_id: typing.Optional[EventGQLModel] = strawberry.field(description='get an event by id', permission_classes=[OnlyForAuthentized], resolver=EventGQLModel.load_with_loader)
+    event_by_id: typing.Optional[EventGQLModel] = strawberry.field(description='get an event by id', permission_classes=[OnlyForAuthentized], resolver=EventGQLModel.load_by_id)
     event_page: typing.List[EventGQLModel] = strawberry.field(description='get a page of events', permission_classes=[OnlyForAuthentized], resolver=PageResolver[EventGQLModel](whereType=EventInputFilter))
 
 

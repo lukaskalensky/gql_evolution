@@ -49,7 +49,7 @@ class TagTypeGQLModel(BaseGQLModel):
 
 @strawberry.interface(description='TagType queries')
 class TagTypeQuery:
-    tag_type_by_id: typing.Optional[TagTypeGQLModel] = strawberry.field(description='Get a tag type by id', permission_classes=[OnlyForAuthentized], resolver=TagTypeGQLModel.load_with_loader)
+    tag_type_by_id: typing.Optional[TagTypeGQLModel] = strawberry.field(description='Get a tag type by id', permission_classes=[OnlyForAuthentized], resolver=TagTypeGQLModel.load_by_id)
     tag_type_page: typing.List[TagTypeGQLModel] = strawberry.field(description='Get a page of tag types', permission_classes=[OnlyForAuthentized], resolver=PageResolver[TagTypeGQLModel](whereType=TagTypeInputFilter))
 
 

@@ -37,6 +37,25 @@ class BaseGQLModel:
     changedby_id: typing.Optional[IDType] = strawberry.field(default=None, description='who changed this entity', permission_classes=[OnlyForAuthentized])
     rbacobject_id: typing.Optional[IDType] = strawberry.field(default=None, description='rbac ruling object', permission_classes=[OnlyForAuthentized])
 
+    # Interface BaseGQLModel ostatnich subgrafu (ug, office, granting, projects) obsahuje
+    # i tyto vazby. Apollo interface slucuje, takze kazdy nas typ je musi implementovat,
+    # jinak kompozice supergrafu selze (INTERFACE_FIELD_NO_IMPLEM). Vraci se jen reference
+    # {id}; zbytek entity doplni vlastnicky subgraf (UG) pres gateway.
+    @strawberry.field(description='who created this entity', permission_classes=[OnlyForAuthentized])
+    def createdby(self) -> typing.Optional[typing.Annotated['UserGQLModel', strawberry.lazy('src.GraphTypeDefinitions.Domain_UG.UserGQLModel')]]:
+        from src.GraphTypeDefinitions.Domain_UG.UserGQLModel import UserGQLModel
+        return None if self.createdby_id is None else UserGQLModel(id=self.createdby_id)
+
+    @strawberry.field(description='who changed this entity', permission_classes=[OnlyForAuthentized])
+    def changedby(self) -> typing.Optional[typing.Annotated['UserGQLModel', strawberry.lazy('src.GraphTypeDefinitions.Domain_UG.UserGQLModel')]]:
+        from src.GraphTypeDefinitions.Domain_UG.UserGQLModel import UserGQLModel
+        return None if self.changedby_id is None else UserGQLModel(id=self.changedby_id)
+
+    @strawberry.field(description='rbac ruling object', permission_classes=[OnlyForAuthentized])
+    def rbacobject(self) -> typing.Optional[typing.Annotated['RBACObjectGQLModel', strawberry.lazy('src.GraphTypeDefinitions.Domain_UG.RBACObjectGQLModel')]]:
+        from src.GraphTypeDefinitions.Domain_UG.RBACObjectGQLModel import RBACObjectGQLModel
+        return None if self.rbacobject_id is None else RBACObjectGQLModel(id=self.rbacobject_id)
+
     @classmethod
     def getLoader(cls, info: ApplicationInfo) -> typing.Any:
         if cls.LoaderName is None:

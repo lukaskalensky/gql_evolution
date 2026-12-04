@@ -11,8 +11,9 @@ IDType = uuid.UUID
     # description='External state entity from UG subgraph'
 )
 class StateGQLModel:
+    # Jen klic. Pole oznacene @external bez pouziti v @requires/@provides
+    # federace v2 odmitne (EXTERNAL_UNUSED) a Apollo pak supergraf nesestavi.
     id: IDType = strawberry.federation.field(external=True)
-    name: typing.Optional[str] = strawberry.federation.field(external=True, default=None)
 
     @classmethod
     async def resolve_reference(cls, info: strawberry.Info, id: IDType, **kwargs):

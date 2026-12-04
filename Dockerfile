@@ -12,7 +12,8 @@ RUN python -m pip install --upgrade pip \
     && python -m pip install --no-cache-dir -r requirements.docker.txt
 
 COPY src ./src
-COPY main.py ./
+# Demo/seed data cte src/DBDefinitions/seed.py z ./systemdata.json (relativne k /app).
+COPY main.py systemdata.json ./
 RUN python -m pip install --no-cache-dir -e .
 
 RUN groupadd --system app \

@@ -20,11 +20,14 @@ services:
       - JWTRESOLVEUSERPATHURL=http://frontend:8000/oauth/userinfo
       - DEMO=False
       - DEMODATA=True
+      # Eventy ve stacku vlastni gql_office -> v nasem subgrafu vypnout (src/common/features.py)
+      - ENABLE_EVENTS=False
     healthcheck:
       test: "curl -f -H 'Content-Type: application/json' -X POST -d '{\"query\":\"query{__schema{types{name}}}\"}' http://localhost:8000/gql || exit 1"
-      interval: 60s
-      retries: 3
-      start_period: 60s
+      # Kratsi interval: apollo ceka na stav healthy (depends_on nize), at se nestartuje zbytecne dlouho.
+      interval: 10s
+      retries: 6
+      start_period: 30s
       timeout: 10s
     restart: on-failure:3
     ports:
@@ -44,5 +47,7 @@ services:
           {"name": "projects", "url": "http://gql_projects:8000/gql"},
           {"name": "evolution", "url": "http://gql_evolution:8000/gql"}
         ]
+    # Apollo sklada schema pri startu: musi pockat, az subgraf dokonci seed a odpovida na /gql.
     depends_on:
-      - gql_evolution
+      gql_evolution:
+        condition: service_healthy

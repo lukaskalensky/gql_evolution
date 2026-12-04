@@ -26,7 +26,11 @@ async def startEngine(connectionstring, makeDrop=False, makeUp=True):
             print("BaseDBModel.metadata.drop_all finished")
         if makeUp:
             try:
-                await conn.run_sync(BaseDBModel.metadata.create_all)
+                from src.common.features import is_table_enabled
+                # Tabulky vypnutych domen (ENABLE_EVENTS=False) nevytvarime,
+                # ve sdilene DB patri jinemu subgrafu.
+                tables = [table for table in BaseDBModel.metadata.sorted_tables if is_table_enabled(table.name)]
+                await conn.run_sync(lambda sync_conn: BaseDBModel.metadata.create_all(sync_conn, tables=tables))
                 print("BaseDBModel.metadata.create_all finished")
             except sqlalchemy.exc.NoReferencedTableError as e:
                 print(e)

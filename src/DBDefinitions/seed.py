@@ -13,6 +13,7 @@ from uoishelpers.dataloaders import readJsonFile
 from uoishelpers.feeders import ImportModels
 
 from src.DBDefinitions import BaseDBModel
+from src.common.features import is_table_enabled
 from src.DBDefinitions.Domain_Events.EventTypeModel import EventTypeModel
 
 
@@ -77,7 +78,13 @@ async def init_database_data(session: AsyncSession, get_demodata=get_demodata) -
         if Model.__name__ in ModelNamesToImport
         and is_sqlalchemy_model(Model)
         and hasattr(Model, "__tablename__")
+        and is_table_enabled(Model.__tablename__)
     ]
+    # Poradi mapperu v registru nerespektuje cizi klice (a neni ani zarucene).
+    # Importujeme proto podle metadata.sorted_tables: rodicovske tabulky (tagtypes)
+    # pred zavislymi (tags -> tag_entities), jinak insert selze na FK constraint.
+    table_order = {table.name: index for index, table in enumerate(BaseDBModel.metadata.sorted_tables)}
+    ModelsToImport.sort(key=lambda Model: table_order.get(Model.__tablename__, len(table_order)))
     table_names = [Model.__tablename__ for Model in ModelsToImport]
     modelIndex = dict((DBModel.__tablename__, DBModel) for DBModel in ModelsToImport)
     print(f"Models to import: {ModelsToImport}\nTable names: {table_names}\nModel index: {modelIndex}", flush=True)

@@ -4,7 +4,8 @@ import typing
 import strawberry
 from uoishelpers.gqlpermissions import OnlyForAuthentized
 from uoishelpers.gqlpermissions.LoadDataExtension import LoadDataExtension
-from uoishelpers.gqlpermissions.UserAbsoluteAccessControlExtension import UserAbsoluteAccessControlExtension
+from uoishelpers.gqlpermissions.UserAccessControlExtension import UserAccessControlExtension
+from uoishelpers.gqlpermissions.UserRoleProviderExtension import UserRoleProviderExtension
 from uoishelpers.resolvers import (
     DeleteError,
     InsertError,
@@ -19,7 +20,7 @@ from uoishelpers.resolvers import (
 from src.GraphTypeDefinitions.ApplicationInfo import ApplicationInfo
 from src.GraphTypeDefinitions.BaseGQLModel import BaseGQLModel, IDType
 
-from .permissions import TAG_ADMIN_ROLES, TAG_RBACOBJECT_ID
+from .permissions import TAG_ADMIN_ROLES, TagRbacProviderExtension
 
 TagTypeGQLModel = typing.Annotated['TagTypeGQLModel', strawberry.lazy('.TagTypeGQLModel')]
 TagEntityGQLModel = typing.Annotated['TagEntityGQLModel', strawberry.lazy('.TagEntityGQLModel')]
@@ -93,10 +94,14 @@ class TagMutation:
     @strawberry.mutation(
         description='Insert a Tag',
         permission_classes=[OnlyForAuthentized],
-        extensions=[UserAbsoluteAccessControlExtension[InsertError, TagGQLModel](roles=TAG_ADMIN_ROLES)],
+        extensions=[
+            UserAccessControlExtension[InsertError, TagGQLModel](roles=TAG_ADMIN_ROLES),
+            UserRoleProviderExtension[InsertError, TagGQLModel](),
+            TagRbacProviderExtension[InsertError, TagGQLModel](),
+        ],
     )
-    async def tag_insert(self, info: ApplicationInfo, tag: TagInsertGQLModel, user_roles: typing.List[dict]) -> typing.Union[TagGQLModel, InsertError[TagGQLModel]]:
-        tag.rbacobject_id = TAG_RBACOBJECT_ID
+    async def tag_insert(self, info: ApplicationInfo, tag: TagInsertGQLModel, rbacobject_id: IDType, user_roles: typing.List[dict]) -> typing.Union[TagGQLModel, InsertError[TagGQLModel]]:
+        tag.rbacobject_id = rbacobject_id
         service = info.ServiceCtx.Services.TagService
         return await service.ExecuteServiceMethod(
             service.Create(ctx=info.ServiceCtx, entity=tag),
@@ -108,11 +113,13 @@ class TagMutation:
         description='Update a Tag',
         permission_classes=[OnlyForAuthentized],
         extensions=[
-            UserAbsoluteAccessControlExtension[UpdateError, TagGQLModel](roles=TAG_ADMIN_ROLES),
+            UserAccessControlExtension[UpdateError, TagGQLModel](roles=TAG_ADMIN_ROLES),
+            UserRoleProviderExtension[UpdateError, TagGQLModel](),
+            TagRbacProviderExtension[UpdateError, TagGQLModel](),
             LoadDataExtension[UpdateError, TagGQLModel](),
         ],
     )
-    async def tag_update(self, info: ApplicationInfo, tag: TagUpdateGQLModel, db_row: typing.Any, user_roles: typing.List[dict]) -> typing.Union[TagGQLModel, UpdateError[TagGQLModel]]:
+    async def tag_update(self, info: ApplicationInfo, tag: TagUpdateGQLModel, db_row: typing.Any, rbacobject_id: IDType, user_roles: typing.List[dict]) -> typing.Union[TagGQLModel, UpdateError[TagGQLModel]]:
         service = info.ServiceCtx.Services.TagService
         return await service.ExecuteServiceMethod(
             service.Update(ctx=info.ServiceCtx, entity=tag),
@@ -124,11 +131,13 @@ class TagMutation:
         description='Delete a Tag (only when it is not assigned to any entity)',
         permission_classes=[OnlyForAuthentized],
         extensions=[
-            UserAbsoluteAccessControlExtension[DeleteError, TagGQLModel](roles=TAG_ADMIN_ROLES),
+            UserAccessControlExtension[DeleteError, TagGQLModel](roles=TAG_ADMIN_ROLES),
+            UserRoleProviderExtension[DeleteError, TagGQLModel](),
+            TagRbacProviderExtension[DeleteError, TagGQLModel](),
             LoadDataExtension[DeleteError, TagGQLModel](),
         ],
     )
-    async def tag_delete(self, info: ApplicationInfo, tag: TagDeleteGQLModel, db_row: typing.Any, user_roles: typing.List[dict]) -> typing.Optional[DeleteError[TagGQLModel]]:
+    async def tag_delete(self, info: ApplicationInfo, tag: TagDeleteGQLModel, db_row: typing.Any, rbacobject_id: IDType, user_roles: typing.List[dict]) -> typing.Optional[DeleteError[TagGQLModel]]:
         service = info.ServiceCtx.Services.TagService
         return await service.ExecuteServiceMethod(
             service.Delete(ctx=info.ServiceCtx, entity=tag),

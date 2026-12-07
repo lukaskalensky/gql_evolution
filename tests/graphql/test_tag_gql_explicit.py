@@ -25,14 +25,20 @@ ADMIN = make_user(TAG_ADMIN_ROLES[0])
 
 
 @pytest.fixture
-def AsUser(WhoAmIExtensionOverride):
-    """Přepne uživatele, za kterého se provádějí další GraphQL operace."""
+def AsUser(WhoAmIExtensionOverride, RolePermissionSchemaExtensionOverride):
+    """Přepne uživatele, za kterého se provádějí další GraphQL operace.
+
+    Role uživatele se zároveň vrací jako jeho role na RBAC objektu (skupina Univerzita),
+    vůči kterému se autorizují mutace typů tagů a tagů.
+    """
 
     def as_user(user: dict) -> None:
         WhoAmIExtensionOverride.set_user(user)
+        RolePermissionSchemaExtensionOverride.set_response({"result": user["roles"]})
 
     yield as_user
     WhoAmIExtensionOverride.reset()
+    RolePermissionSchemaExtensionOverride.reset()
 
 
 TAG_TYPE_INSERT = """
@@ -280,6 +286,40 @@ async def test_gql_tag_mutations_require_admin_role_explicit(SchemaExecutor, AsU
 
     denied_type = await SchemaExecutor(TAG_TYPE_INSERT, {"tagType": {"name": "pytest-denied"}})
     assert_typename_with_error(denied_type)
+
+
+@pytest.mark.explicit
+@pytest.mark.asyncio
+async def test_gql_tag_mutations_authorize_against_university_explicit(SchemaExecutor, AsUser, RolePermissionSchemaExtensionOverride, explicit_gql_context, monkeypatch):
+    """Role se ověřují vůči RBAC objektu Univerzita; globální role bez role na Univerzitě nestačí."""
+    asked_rbac_ids = []
+    original_load = RolePermissionSchemaExtensionOverride.load
+
+    async def recording_load(self, key):
+        asked_rbac_ids.append(str(key["id"]))
+        return await original_load(self, key)
+
+    monkeypatch.setattr(RolePermissionSchemaExtensionOverride, "load", recording_load)
+
+    AsUser(ADMIN)
+    tag_type = await insert_tag_type(SchemaExecutor, name="pytest rbac univerzita type")
+    tag = await insert_tag(SchemaExecutor, name="pytest-rbac-univerzita", typeId=tag_type["id"])
+    updated = assert_update(await SchemaExecutor(TAG_UPDATE, {"tag": {"id": tag["id"], "lastchange": tag["lastchange"], "label": "RBAC"}}))
+
+    # Uživatel má globální roli administrátor, ale na Univerzitě žádnou roli nemá.
+    RolePermissionSchemaExtensionOverride.set_response({"result": []})
+    denied = await SchemaExecutor(TAG_DELETE, {"tag": {"id": tag["id"], "lastchange": updated["lastchange"]}})
+    assert "not authorized" in assert_typename_with_error(denied)["msg"]
+    # Testovací kontext je sdílený mezi operacemi; chyba z extension by v něm zůstala
+    # a SessionCommitExtension by vrátila zpět i následující mutace (v produkci má každý request nový kontext).
+    explicit_gql_context["errors"] = []
+
+    RolePermissionSchemaExtensionOverride.set_response({"result": ADMIN["roles"]})
+    assert_delete(await SchemaExecutor(TAG_DELETE, {"tag": {"id": tag["id"], "lastchange": updated["lastchange"]}}))
+    assert_delete(await SchemaExecutor(TAG_TYPE_DELETE, {"tagType": {"id": tag_type["id"], "lastchange": tag_type["lastchange"]}}))
+
+    assert len(asked_rbac_ids) == 6
+    assert set(asked_rbac_ids) == {str(TAG_RBACOBJECT_ID)}
 
 
 @pytest.mark.explicit

@@ -1,0 +1,4 @@
+2 operace create - 1 s kontextem
+rešit authentikaci ale i autorizaci - rbac
+stránkování - outofbox
+filtrační where - i kompozitní filtry

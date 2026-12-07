@@ -51,6 +51,7 @@ Testy DB vrstvy: `tests/db/test_TagTypeModel.py`, `tests/db/test_TagModel.py`, `
 - `TagEntityService`: `AssignTag` (vlastníkem je přihlášený uživatel, bez duplicit), `UnassignTag` (smí jen vlastník), `ReadByEntity`, `ReadByTag`.
 - Oprava `relationship` v modelech tagů (loader je načítá bez lazy dotazu), oprava seed testů podle ID v `systemdata.json`.
 - Služby zaregistrovány v `ServiceRegistry`, větev sloučena do `2026`.
+- Průběžná úprava nástroje Coder (commit `Coder`).
 
 ### 2026-11-24 (GraphQL vrstva)
 - Nová doména `GraphTypeDefinitions/Domain_Tags/` napojená do kořenových `Query` a `Mutation`:
@@ -61,6 +62,12 @@ Testy DB vrstvy: `tests/db/test_TagTypeModel.py`, `tests/db/test_TagModel.py`, `
 - Oprava `BaseGQLModel.from_db`: plní deklarovaná skalární pole z načteného řádku, aby `ScalarResolver` dostal hodnotu cizího klíče (dřív vztahy vracely `null`, týkalo se i Events).
 - Externí stuby `UserGQLModel` a `StateGQLModel` dostaly `resolve_reference` (dřív padalo `owner` / `user`).
 - Testy: `tests/graphql/test_tag_gql_explicit.py` (CRUD, strom, konflikty `lastchange`, blokované mazání, chybějící role, scénář Project A, odebrání jen vlastníkem) a unit test `from_db`.
+
+### 2026-12-03 (úprava historie)
+- Z popisů commitů 2. PD odstraněn automaticky přidávaný řádek `Co-Authored-By: Claude`, kód se nezměnil.
+- Historie přepsána a pomocí force push nahrána do větví `2026`, `2pd-vrstva-sluzeb` a `graphql-vrstva-tagu`, commity 2. PD a všechny pozdější proto mají nové hashe.
+- Kdo má repozitář naklonovaný, musí se přepnout na novou historii (`git fetch && git reset --hard origin/2026`).
+- V nastavení Claude Code vypnuté přidávání tohoto řádku do dalších commitů a PR.
 
 ### Otevřené problémy
 - Testy ze šablony, které vyžadují běžící PostgreSQL (`postgres_gql`), lokálně bez docker compose nejdou spustit.

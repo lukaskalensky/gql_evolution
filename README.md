@@ -17,6 +17,81 @@ Modely jsou v `src/DBDefinitions/Domain_Tags/`, demo data v `systemdata.json`
 (`tagtypes` se importují vždy jako číselník, `tags` a `tag_entities` jen s `DEMODATA=True`).
 Testy DB vrstvy: `tests/db/test_TagTypeModel.py`, `tests/db/test_TagModel.py`, `tests/db/test_TagEntityModel.py`.
 
+## GraphQL API
+
+Endpoint je `/gql`.
+
+| Typ | Dotazy | Mutace | Vazby |
+|---|---|---|---|
+| `TagTypeGQLModel` | `tagTypeById`, `tagTypePage` | `tagTypeInsert`, `tagTypeUpdate`, `tagTypeDelete` | `parent`, `children`, `tags` |
+| `TagGQLModel` | `tagById`, `tagPage` | `tagInsert`, `tagUpdate`, `tagDelete` | `type`, `tagEntities` |
+| `TagEntityGQLModel` | `tagEntityById`, `tagEntityPage` | `tagEntityAssign`, `tagEntityUnassign` | `tag`, `owner` |
+
+- Správa typů a tagů vyžaduje roli `administrátor`, přiřazovat tagy smí každý přihlášený uživatel.
+- Odebrat přiřazení smí jen jeho vlastník.
+- Update a delete vyžadují aktuální `lastchange`.
+
+Přiřazení tagu k entitě (vlastníkem je přihlášený uživatel):
+
+```graphql
+mutation Assign($tagEntity: TagEntityInsertGQLModel!) {
+  tagEntityAssign(tagEntity: $tagEntity) {
+    __typename
+    ... on TagEntityGQLModel { id lastchange tag { label color } }
+    ... on TagEntityGQLModelInsertError { msg code }
+  }
+}
+```
+
+Proměnné: `{"tagEntity": {"entityId": "<uuid>", "entityTypeId": "<uuid>", "tagId": "<uuid>"}}`
+
+Tagy konkrétní entity:
+
+```graphql
+query TagsOfEntity($where: TagEntityInputFilter) {
+  tagEntityPage(limit: 100, where: $where) { id tag { label color } }
+}
+```
+
+Proměnné: `{"where": {"entity_id": {"_eq": "<uuid>"}}}`
+
+## Spuštění a testy
+
+```bash
+pip install -r requirements.txt
+pip install -r requirements-dev.txt   # zvlášť, viz Otevřené problémy
+POSTGRES_HOST=localhost:5432 DEMODATA=True uvicorn main:app --reload --port 8000
+```
+
+Server potřebuje běžící PostgreSQL, tabulky si při startu vytvoří a naplní sám. Pro přihlášení potřebuje také běžící UG subgraf.
+
+| Proměnná | Výchozí hodnota | Význam |
+|---|---|---|
+| `POSTGRES_HOST` | `postgres_gql:5432` | adresa databáze |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | `postgres`, `example`, `data` | přístup k databázi |
+| `CONNECTION_STRING` | – | pokud je zadaný, nahradí proměnné `POSTGRES_*` |
+| `DEMODATA` | vypnuto | `True` naimportuje i demo data |
+| `DEMO` | vypnuto | `True` vypne kontrolu přihlášení u `OnlyForAuthentized`, jen pro vývoj |
+| `GQLUG_ENDPOINT_URL` | – | endpoint UG (uživatel a role) |
+| `ENABLE_EVENTS` | `True` | `False` vypne ukázkovou doménu Events (dotazy, mutace i tabulky) |
+
+Testy se spouští příkazem `pytest`. Část z nich potřebuje běžící PostgreSQL.
+
+## Nasazení do stacku hk2026
+
+Ve složce `_uois`:
+
+```bash
+docker build -t gql_evolution:latest <cesta k repozitáři>
+docker compose -f docker-compose.hk2026.yml -f <cesta k repozitáři>/docker-compose.hk2026.override.yml up -d
+```
+
+Subgraf běží na portu `33007` a Apollo ho skládá s `ug`, `office`, `granting` a `projects`.
+Eventy ve stacku vlastní `gql_office`, proto je u nás nastaveno `ENABLE_EVENTS=False`.
+
+Workflow `.github/workflows/docker.yml` po pushi do větve `2026` sestaví image a nahraje ho na Docker Hub
+(vyžaduje secrets `DOCKERHUB_USERNAME` a `DOCKERHUB_TOKEN`).
+
 ## Deníček
 
 ### 2026-10-05
@@ -51,6 +126,7 @@ Testy DB vrstvy: `tests/db/test_TagTypeModel.py`, `tests/db/test_TagModel.py`, `
 - `TagEntityService`: `AssignTag` (vlastníkem je přihlášený uživatel, bez duplicit), `UnassignTag` (smí jen vlastník), `ReadByEntity`, `ReadByTag`.
 - Oprava `relationship` v modelech tagů (loader je načítá bez lazy dotazu), oprava seed testů podle ID v `systemdata.json`.
 - Služby zaregistrovány v `ServiceRegistry`, větev sloučena do `2026`.
+- Průběžná úprava nástroje Coder (commit `Coder`).
 
 ### 2026-11-24 (GraphQL vrstva)
 - Nová doména `GraphTypeDefinitions/Domain_Tags/` napojená do kořenových `Query` a `Mutation`:
@@ -62,12 +138,33 @@ Testy DB vrstvy: `tests/db/test_TagTypeModel.py`, `tests/db/test_TagModel.py`, `
 - Externí stuby `UserGQLModel` a `StateGQLModel` dostaly `resolve_reference` (dřív padalo `owner` / `user`).
 - Testy: `tests/graphql/test_tag_gql_explicit.py` (CRUD, strom, konflikty `lastchange`, blokované mazání, chybějící role, scénář Project A, odebrání jen vlastníkem) a unit test `from_db`.
 
+### 2026-12-03 (nasazení v Dockeru)
+- Upravený `Dockerfile` a workflow pro publikaci image na Docker Hub, nový `docker-compose.hk2026.override.yml`.
+- Nové typy tagů a tagy se vážou na RBAC objekt kořenové skupiny „Univerzita“ (`Domain_Tags/permissions.py`).
+- Nástroj Coder: varianta pro `gpt-oss` a benchmark nad `EventType`.
+
+### 2026-12-03 (úprava historie)
+- Z popisů commitů 2. PD odstraněn automaticky přidávaný řádek `Co-Authored-By: Claude`, kód se nezměnil.
+- Historie přepsána a pomocí force push nahrána do větví `2026`, `2pd-vrstva-sluzeb` a `graphql-vrstva-tagu`, commity 2. PD a všechny pozdější proto mají nové hashe.
+- Kdo má repozitář naklonovaný, musí se přepnout na novou historii (`git fetch && git reset --hard origin/2026`).
+- V nastavení Claude Code vypnuté přidávání tohoto řádku do dalších commitů a PR.
+
+### 2026-12-04 (opravy pro federaci a nasazení)
+- Image obsahuje `systemdata.json`, bez něj nešla naimportovat data.
+- Seed importuje tabulky v pořadí podle cizích klíčů (`tagtypes` → `tags` → `tag_entities`).
+- Přepínač `ENABLE_EVENTS` (`src/common/features.py`), protože dva subgrafy se stejnými poli Apollo nesestaví.
+- Apollo čeká, až bude subgraf ve stavu `healthy`.
+- Kompatibilita se supergrafem: vazby `createdby`, `changedby`, `rbacobject` v `BaseGQLModel`, externí stub `RBACObjectGQLModel`, ze `StateGQLModel` odstraněno nepoužité externí pole `name`.
+- Dotazy `...ById` vrací pro neexistující záznam `null`.
+- `BaseService` doplňuje `createdby_id` a `changedby_id` podle přihlášeného uživatele.
+
 ### Otevřené problémy
-- Testy ze šablony, které vyžadují běžící PostgreSQL (`postgres_gql`), lokálně bez docker compose nejdou spustit.
-- 2 unit testy `BaseService.ExecuteServiceMethod` ze šablony selhávají i bez našich změn.
+- Bez běžícího PostgreSQL (`postgres_gql`) skončí 31 testů chybou připojení, včetně GraphQL testů tagů (stav k 2026-12-07: 190 prošlo, 2 selhaly).
+- 2 unit testy `BaseService.ExecuteServiceMethod` ze šablony selhávají (`tests/test_base_service_unit.py`).
 - `entity_type_id` a `owner_id` jsou zatím jen UUID bez vazby (entity a uživatelé patří jiným subgrafům).
 - Název role pro správu typů a tagů je zatím provizorní (`administrátor`), čeká na potvrzení.
 - Přiřazení tagu nejde upravit, jen odebrat a přiřadit znovu (služba nemá operaci update).
+- `requirements-dev.txt` odkazuje na větev `main` balíku `uoishelpers`, ostatní soubory na pevný commit. Instalace obou souborů jedním příkazem (tak ji dělá i `.github/workflows/test.yml`) končí `ResolutionImpossible`.
 
 ---
 

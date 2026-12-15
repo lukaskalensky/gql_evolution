@@ -1,4 +1,19 @@
-2 operace create - 1 s kontextem
+2 operace create - 1 s kontextem(typ entit)
 rešit authentikaci ale i autorizaci - rbac
 stránkování - outofbox
 filtrační where - i kompozitní filtry
+2 mutace - 1 pro vlastníka ownerID, 1 rbac
+při vytváření create entity vytvořit rbac_id (skupina) - ne vždy to musí být univerzita, relativní role
+3 možnosti updatu
+zaměřit se na zabezpečení
+
+dokumentace u endpointů
+řešit update, abychom mohli měnit jednotlivé atributy - ale ne všechny
+
+locust - simulace uzivatelu
+
+1 update pro admin, 2 pro uzivatele
+
+pozor na extension v GQLModel
+
+html soubory v gql_ug v main.py

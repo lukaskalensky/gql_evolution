@@ -22,6 +22,7 @@ pyjwt[crypto]
 
 pyinstrument
 prometheus_client
+prometheus-fastapi-instrumentator
 https://github.com/hrbolek/uoishelpers/archive/4e41615436d6effbe248d8503e4df373549bcec3.zip
 
 pydantic-ai

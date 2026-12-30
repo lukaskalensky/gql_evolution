@@ -24,12 +24,35 @@ Endpoint je `/gql`.
 | Typ | Dotazy | Mutace | Vazby |
 |---|---|---|---|
 | `TagTypeGQLModel` | `tagTypeById`, `tagTypePage` | `tagTypeInsert`, `tagTypeUpdate`, `tagTypeDelete` | `parent`, `children`, `tags` |
-| `TagGQLModel` | `tagById`, `tagPage` | `tagInsert`, `tagUpdate`, `tagDelete` | `type`, `tagEntities` |
-| `TagEntityGQLModel` | `tagEntityById`, `tagEntityPage` | `tagEntityAssign`, `tagEntityUnassign` | `tag`, `owner` |
+| `TagGQLModel` | `tagById`, `tagPage` | `tagInsert`, `tagUpdate`, `tagUpdateByOwner`, `tagUpdateByAdmin`, `tagDelete`, `tagUserCleanup` | `type`, `tagEntities` |
+| `TagEntityGQLModel` | `tagEntityById`, `tagEntityPage` | `tagEntityAssign`, `tagEntityUpdate`, `tagEntityUnassign`, `tagEntityUpdateByGroup`, `tagEntityUnassignByGroup`, `tagEntityUpdateByAdmin`, `tagEntityUnassignByAdmin` | `tag`, `owner` |
 
-- Správa typů a tagů vyžaduje roli `administrátor`, přiřazovat tagy smí každý přihlášený uživatel.
-- Odebrat přiřazení smí jen jeho vlastník.
-- Update a delete vyžadují aktuální `lastchange`.
+- Tag je podle `rbacobjectId` univerzitní (vidí ho každý přihlášený), skupinový (vidí ho členové skupiny) nebo osobní (`rbacobjectId` je ID uživatele, vidí ho jen on). Role `administrátor` na skupině Univerzita vidí i osobní tagy.
+- Kdo vidí tag, vidí i jeho přiřazení. Vlastní přiřazení vidí uživatel vždy. Skrytý záznam se chová, jako by neexistoval (pravidla v `ServiceDefinitions/Domain_Tags/TagAccess.py`).
+- Přiřadit jde jen tag, který uživatel vidí.
+- Typy tagů spravuje jen `administrátor`.
+- `tagDelete`: člen skupiny smaže její nepoužitý tag, vlastník svůj osobní tag i s přiřazeními a `administrátor` jakýkoli tag i s přiřazeními.
+- `tagInsert`: tag patří existující skupině, jejímž je uživatel platným členem podle UG, nebo přímo jemu (`rbacobjectId`, výchozí je Univerzita). Tagy Univerzity zakládá jen role `administrátor`. Nová skupina se nezakládá.
+- `tagUpdate`: člen skupiny, ke které tag patří (u tagů Univerzity role `administrátor`), mění `name`, `label`, `color`, `description`, `typeId`.
+- `tagUpdateByOwner`: vlastník mění svůj osobní tag. Tag skupiny patří skupině, ne tomu, kdo ho založil.
+- `tagUpdateByAdmin`: role `administrátor` na Univerzitě, mění vše a navíc přesouvá tag do jiné skupiny.
+- Vlastník smí ve svém přiřazení vyměnit tag (`tagEntityUpdate`) nebo přiřazení odebrat (`tagEntityUnassign`). Označenou entitu ani vlastníka změnit nejde.
+- Přiřazení se skupinovým tagem smí měnit a odebírat i členové té skupiny (mutace `...ByGroup`), výměna je možná jen za tag stejné skupiny nebo Univerzity.
+- Jakékoli přiřazení smí měnit a odebírat role `administrátor` na skupině Univerzita (mutace `...ByAdmin`).
+- Tentýž vlastník může mít tag u entity jen jednou (unikátní omezení `uq_tag_entities_owner_entity_tag`).
+- `tagUserCleanup`: role `administrátor` uklidí po uživateli, který odešel. Smaže jeho osobní tagy i s přiřazeními a jeho přiřazení s univerzitními tagy, tagy skupin a přiřazení s nimi zůstanou. ID skupiny operace odmítne, a když to UG nepotvrdí, nesmaže nic.
+- Update a delete vyžadují aktuální `lastchange`. Řádek se před kontrolou zamkne, takže ze dvou současných změn projde jen první a druhá skončí konfliktem (stejně jako čekání na zámek delší než 3 s).
+- Role `administrátor` se pozná podle ID typu role (`TAG_ADMIN_ROLETYPE_ID` v `Domain_Tags/permissions.py`) a musí právě platit, na názvu nezáleží.
+
+Označit jde jen entita, kterou uživatel vidí. Server se na ni jeho jménem zeptá služby, které patří; když neodpoví, přiřazení odmítne.
+Další druh se přidá v `ServiceDefinitions/Domain_Tags/TaggableEntities.py`.
+
+| Druh | `entityTypeId` | Dotaz | Adresa služby |
+|---|---|---|---|
+| projekt | `f78e9144-32c5-48b5-9b34-a36266949e4d` | `projectById` | `GQL_PROJECTS_ENDPOINT_URL` (výchozí `http://gql_projects:8000/gql`) |
+| událost | `3b9f5c1e-7d24-4a86-b0e3-52c8a1f6d907` | `eventById` | `GQL_OFFICE_ENDPOINT_URL` (výchozí `http://gql_office:8000/gql`) |
+| předmět | `c06e2d74-91ab-4f35-8c1d-e7b4093f5a62` | `subjectById` | `GQL_GRANTING_ENDPOINT_URL` (výchozí `http://gql_granting:8000/gql`) |
+| studijní plán | `8a41d7f3-2c5e-4b90-a6f8-1d39e05bc274` | `studyPlanById` | `GQL_GRANTING_ENDPOINT_URL` |
 
 Přiřazení tagu k entitě (vlastníkem je přihlášený uživatel):
 
@@ -158,12 +181,34 @@ Workflow `.github/workflows/docker.yml` po pushi do větve `2026` sestaví image
 - Dotazy `...ById` vrací pro neexistující záznam `null`.
 - `BaseService` doplňuje `createdby_id` a `changedby_id` podle přihlášeného uživatele.
 
+### 2026-12-28 (úpravy a správa přiřazení tagů)
+- `tagEntityUpdate` pro vlastníka, `tagEntityUpdateByAdmin` a `tagEntityUnassignByAdmin` pro správce (např. úklid po uživateli, který odešel).
+- Unikátní omezení `uq_tag_entities_owner_entity_tag` na `tag_entities`. `create_all` ho do existující tabulky nepřidá, je potřeba ho doplnit ručně:
+  `ALTER TABLE tag_entities ADD CONSTRAINT uq_tag_entities_owner_entity_tag UNIQUE (owner_id, entity_id, tag_id);`
+
+### 2026-12-28 (tagy ve skupinách)
+- Tag lze založit v existující skupině, smí to její členové (členství se ověřuje dotazem do UG); tagy bez skupiny patří Univerzitě a vyžadují roli.
+- `tagUpdate` ověřuje členství ve skupině tagu, nové mutace `tagUpdateByOwner` a `tagUpdateByAdmin`.
+
+### 2026-12-30 (viditelnost a osobní tagy)
+- Tagy a přiřazení se filtrují podle práv ve všech čteních (seznam, podle ID, vazby, federace) i při načtení před mutací; filtr stránek je v SQL.
+- Osobní tagy, `tagUpdateByOwner` platí nově jen pro ně. Autor skupinového tagu po odchodu ze skupiny ztrácí přístup.
+- Mazání tagů členy skupiny, administrátor maže i použité tagy. Nové mutace `tagEntityUpdateByGroup` a `tagEntityUnassignByGroup`.
+- Při `tagEntityAssign` se ověřuje druh a existence entity u služby, které patří (projekt, událost, předmět, studijní plán).
+- Když UG neodpoví, tagy se nevrátí a operace skončí chybou.
+- Úklid po uživateli `tagUserCleanup`.
+- Zamykání řádků při změně a mazání, testy souběhu nad PostgreSQL v `tests/services/test_tag_concurrency.py`.
+- Správce se pozná podle ID typu role místo názvu, prošlé a budoucí role neplatí.
+- Zkouška s přihlášením proti UG ve stacku odhalila dvě chyby, které testy s falešnou UG nevidí:
+  - `graphql-core` 3.3 rozbil zjišťování rolí v `uoishelpers`, proto je v závislostech omezený na `<3.3`.
+  - Nepřihlášený dostal od knihovny prázdného uživatele a prošel kontrolou. Tagy a `BaseGQLModel` nově používají `GraphTypeDefinitions/OnlyForAuthentized.py`.
+
 ### Otevřené problémy
+- Doména Events (ve stacku vypnutá) používá u svých polí dál `OnlyForAuthentized` z knihovny, které pustí i nepřihlášeného.
+- Subgrafy projects, office a granting zatím vrací záznamy i bez přihlášení. Ověření při `tagEntityAssign` proto pozná existenci a druh entity, ale kdo ji smí vidět, neomezí, dokud to neomezí ony.
 - Bez běžícího PostgreSQL (`postgres_gql`) skončí 31 testů chybou připojení, včetně GraphQL testů tagů (stav k 2026-12-07: 190 prošlo, 2 selhaly).
 - 2 unit testy `BaseService.ExecuteServiceMethod` ze šablony selhávají (`tests/test_base_service_unit.py`).
 - `entity_type_id` a `owner_id` jsou zatím jen UUID bez vazby (entity a uživatelé patří jiným subgrafům).
-- Název role pro správu typů a tagů je zatím provizorní (`administrátor`), čeká na potvrzení.
-- Přiřazení tagu nejde upravit, jen odebrat a přiřadit znovu (služba nemá operaci update).
 - `requirements-dev.txt` odkazuje na větev `main` balíku `uoishelpers`, ostatní soubory na pevný commit. Instalace obou souborů jedním příkazem (tak ji dělá i `.github/workflows/test.yml`) končí `ResolutionImpossible`.
 
 ---

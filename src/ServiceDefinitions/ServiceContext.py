@@ -50,6 +50,8 @@ class ServiceContext:
     request: typing.Any = None
     session: typing.Any = None
     Services: ServiceRegistry = SERVICES
+    # Mezivýsledky platné po dobu jedné operace (např. práva uživatele k tagům).
+    cache: dict = dataclasses.field(default_factory=dict)
 
     # uoishelpers helpers commonly expect info.context to behave like a dict
     # with at least the key "loaders". Keeping these methods lets us pass a

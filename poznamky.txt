@@ -17,3 +17,25 @@ locust - simulace uzivatelu
 pozor na extension v GQLModel
 
 html soubory v gql_ug v main.py
+
+--- Výpisky z nahrávky 8. 12. 2026 (obecně pro celou třídu, ne přímo k tagům) ---
+
+Vlastník (0:00-1:17)
+- příklad: uživatel si seskupuje entity do vlastní kolekce
+- vlastník smí do kolekce vkládat, měnit její atributy (např. barvu) a celou ji smazat
+- kontextem pro create je tady ta kolekce
+
+Správce / údržbář (1:17-2:32)
+- vlastník odejde a jeho data chceme po čase smazat (např. po roce nebo pěti letech)
+- musí to umět někdo, kdo není vlastníkem
+- vždy se vžít do obou rolí: vlastník, který s daty pracuje, a administrátor, který udržuje systém čistý
+
+Pravidlo pro owner_id (4:47-5:10)
+- má-li entita owner_id, má mít vlastník vlastní endpointy
+
+Vlastník bez owner_id (5:20-8:08)
+- jde to přes RBAC: role "vlastník" na RBAC objektu, pak se testuje, zda ji přihlášený uživatel má
+- pozor: když je RBAC objektem univerzita, je vlastník vlastníkem všeho
+
+Závěr (8:20-9:06)
+- správných řešení je víc, někdy se hodí owner_id, jindy role

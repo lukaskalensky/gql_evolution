@@ -2,7 +2,8 @@
 """
 lg_coder.py – coding agent v LangGraph (planner → agent ⇄ tools → verify).
 
-Funguje s libovolným OpenAI-kompatibilním API (llama.cpp / ik_llama.cpp llama-server, vLLM, OpenAI…).
+Výchozí model je DeepSeek (https://api.deepseek.com); funguje i s jiným OpenAI-kompatibilním API
+(llama.cpp / ik_llama.cpp llama-server, vLLM, OpenAI…).
 
 Instalace:
     pip install -U langgraph langchain-openai
@@ -12,7 +13,9 @@ Spuštění:
     python lg_coder.py --workdir ~/projekty/neco
     python lg_coder.py --workdir . --verify "python -m pytest -x -q"
     LLM_BASE_URL=https://ai.kalensky.org/v1 LLM_MODEL=gpt-oss-20b-abliterated python lg_coder.py
-    (API klíč: LLM_API_KEY, případně AI_API_KEY; .env se načte automaticky
+    LLM_MODEL=deepseek-v4-pro python lg_coder.py       # výchozí je deepseek-flash
+    (API klíč: pro DeepSeek DEEPSEEK_API_KEY, pro jiný server LLM_API_KEY nebo AI_API_KEY;
+     .env se načte automaticky
      z --workdir, aktuálního adresáře nebo nadřazených adresářů skriptu)
 
 Příkazy v CLI:
@@ -26,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import difflib
 import json
 import os
 import re
@@ -34,9 +38,11 @@ import subprocess
 import textwrap
 import time
 import sys
+import threading
 import uuid
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import urlparse
 
 from typing_extensions import TypedDict
 from langchain_core.messages import (AIMessage, AnyMessage, HumanMessage, SystemMessage,
@@ -57,22 +63,40 @@ class Cfg:
     history_chars: int = 40_000    # rozpočet znaků pro celé výstupy nástrojů v historii
     max_readonly_streak: int = 10  # po kolika odpovědích jen se čtením agenta popohnat k úpravám
     dedup_min_chars: int = 1_500   # opakovaný výstup menší než toto se prostě vrátí znovu
-    reasoning: str | None = None   # gpt-oss: low | medium | high (None = výchozí serveru)
+    reasoning: str | None = None   # low | medium | high | max (None = výchozí serveru)
     keep_reasoning: int = 6        # u kolika posledních tahů s nástroji vracet modelu jeho úvahu
     repo_map_chars: int = 9_000
     verify_cmd: str | None = None  # None = autodetekce
     use_planner: bool = True
     shell_timeout: int = 180
+    allow_shell: bool = True       # False = model nástroj run_shell vůbec nedostane
+    review: bool = False           # po úspěšném ověření nechat model zkontrolovat diff proti zadání
+    strong: bool = False           # silný model s velkým kontextem a cache prefixu (viz use_strong_profile)
 
 CFG = Cfg()
+
+
+def use_strong_profile():
+    """DeepSeek: 1M kontext a vstup z cache je řádově levnější než mimo ni. Cache platí jen pro
+    nezměněný začátek konverzace, proto se systémový prompt ani historie během sezení nepřepisují."""
+    CFG.strong = True
+    CFG.max_output = 30_000
+    CFG.history_chars = 400_000    # teprve nad tímto se starší výstupy začnou krátit
+    CFG.max_readonly_streak = 25
+
+
 SKIP_DIRS = {".git", "venv", ".venv", "env", "node_modules", "__pycache__", ".mypy_cache",
-             ".pytest_cache", "dist", "build", ".lg_coder", ".idea", ".vscode"}
+             ".pytest_cache", "htmlcov", "dist", "build", ".lg_coder", ".idea", ".vscode"}
 TEXT_EXT = {".py", ".c", ".cpp", ".h", ".hpp", ".cs", ".js", ".ts", ".tsx", ".jsx", ".html",
             ".css", ".json", ".toml", ".yaml", ".yml", ".md", ".txt", ".sh", ".sql", ".ini",
             ".cfg", ".rs", ".go", ".java", ".kt", ".php", ".rb", ".xml", ".cmake", ""}
 
 # Zálohy souborů pro /undo: zásobník úkolů, každý {cesta: původní obsah | None}
 BACKUPS: list[dict[str, str | None]] = []
+# ToolNode spouští nástroje z jedné odpovědi souběžně; bez zámku by se úpravy téhož souboru přepsaly
+WRITE_LOCK = threading.Lock()
+# Spotřeba tokenů od posledního vypsání
+USAGE = {"calls": 0, "input": 0, "cached": 0, "output": 0}
 
 
 # ══════════════════════════ Pomocné funkce ══════════════════════════
@@ -96,15 +120,36 @@ def clip(text: str, limit: int | None = None) -> str:
     return f"{text[:half]}\n… [oříznuto {len(text) - limit} znaků] …\n{text[-half:]}"
 
 
+def _git_files(root: Path) -> list[Path]:
+    """Sledované i nové soubory pod root podle .gitignore; prázdné, když root není v gitu
+    nebo je celý ignorovaný."""
+    try:
+        r = subprocess.run(["git", "ls-files", "-z", "-co", "--exclude-standard"], cwd=root,
+                           capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if r.returncode:
+        return []
+    return [root / f for f in sorted(set(r.stdout.decode("utf-8", errors="surrogateescape").split("\0"))) if f]
+
+
 def iter_files(root: Path):
     if root.is_file():
         yield root
         return
-    for p in sorted(root.rglob("*")):
-        if any(part in SKIP_DIRS for part in p.relative_to(CFG.workdir.resolve()).parts):
-            continue
-        if p.is_file():
-            yield p
+    if any(part in SKIP_DIRS for part in root.relative_to(CFG.workdir.resolve()).parts):
+        return
+    if files := _git_files(root):
+        for p in files:
+            if not any(part in SKIP_DIRS for part in p.relative_to(root).parts) and p.is_file():
+                yield p
+        return
+    for d, dirs, files in os.walk(root):     # do SKIP_DIRS vůbec nevstupovat (.venv má tisíce souborů)
+        dirs[:] = sorted(x for x in dirs if x not in SKIP_DIRS)
+        for name in sorted(files):
+            p = Path(d) / name
+            if name not in SKIP_DIRS and p.is_file():
+                yield p
 
 
 def backup(p: Path):
@@ -163,6 +208,13 @@ def repo_map() -> str:
     return "\n".join(out) or "(prázdný adresář)"
 
 
+def clip_verify(text: str, limit: int) -> str:
+    """Jako clip, ale řádky pytestu s chybou ("E   …") z oříznutého prostředku zachová."""
+    short = clip(text, limit)
+    lost = [l for l in text.splitlines() if re.match(r"E\s", l) and l not in short]
+    return short + ("\n\nChybové řádky z oříznuté části:\n" + clip("\n".join(lost), 3000) if lost else "")
+
+
 def detect_verify(changed: list[str]) -> str | None:
     if CFG.verify_cmd:
         return CFG.verify_cmd
@@ -218,6 +270,8 @@ class State(TypedDict, total=False):
     approved: Annotated[list[str], last_wins]   # tool_call_id schválených příkazů
     auto_approve: bool
     plan_nudged: bool
+    reviewed: bool
+    repo_map: str          # snímek ze začátku sezení (jen CFG.strong)
 
 
 # ══════════════════════════ Nástroje ══════════════════════════
@@ -337,6 +391,11 @@ def write_file(path: str, content: str,
                tool_call_id: Annotated[str, InjectedToolCallId]) -> Command:
     """Vytvoří nový soubor nebo celý přepíše existující. Na úpravy existujícího kódu
     preferuj edit_file."""
+    with WRITE_LOCK:
+        return _write_file(path, content, tool_call_id)
+
+
+def _write_file(path: str, content: str, tool_call_id: str) -> Command | str:
     p = safe_path(path)
     before, eol = read_keep_eol(p)
     if p.exists() and (err := syntax_regression(p, before, content.replace("\r\n", "\n"))):
@@ -445,6 +504,11 @@ def edit_file(path: str, old: str, new: str,
     """Nahradí text `old` textem `new` v souboru. `old` musí být přesná kopie části souboru
     (BEZ čísel řádků z read_file) a musí být jednoznačný – přidej pár okolních řádků.
     Pro smazání dej new=""."""
+    with WRITE_LOCK:
+        return _edit_file(path, old, new, tool_call_id)
+
+
+def _edit_file(path: str, old: str, new: str, tool_call_id: str) -> Command | str:
     p = safe_path(path)
     text, eol = read_keep_eol(p)
     old, new = old.replace("\r\n", "\n"), new.replace("\r\n", "\n")
@@ -537,6 +601,55 @@ Aktuální plán:
 {plan}"""
 
 
+# Během sezení se nesmí měnit (cache prefixu) – plán a další proměnlivé věci patří do zpráv.
+STRONG_PROMPT = """Jsi zkušený programovací agent. Pracuješ v kořeni projektu: {workdir}
+
+- Než něco změníš, přečti si to. Nezávislá čtení, hledání i úpravy volej najednou v jedné odpovědi.
+- Čti jen to, co k úkolu potřebuješ; soubor po vlastní úpravě znovu nečti, nástroj hlásí výsledek.
+- Existující soubory upravuj přes edit_file, write_file je pro nové soubory.
+- Zadání uživatele má přednost před konvencemi projektu i před vzory v kódu a dokumentaci.
+  Když žádá něco „stejné jako X“, převezmi to přesně (nejlépe importem), nic nepřidávej.
+- Jinak se drž konvencí okolního kódu. Neměň a nevytvářej nic, co úkol nevyžaduje.
+- Existující logiku sdílej (import, dědění), nekopíruj ji.
+- Po tvé poslední odpovědi se automaticky spustí ověření (testy) a případnou chybu dostaneš zpět.
+  Celou sadu testů proto sám nespouštěj.{shell}
+- Oprav příčinu chyby, ne symptom.
+- Až je hotovo, odpověz bez volání nástrojů shrnutím v několika větách. Výslovně v něm přiznej
+  každou odchylku od zadání a vše, co se nepovedlo.
+
+Mapa repozitáře na začátku sezení:
+{repo_map}"""
+
+
+SHELL_HINT = " run_shell používej, jen když bez něj nejde pokračovat."
+
+REVIEW_PROMPT = """Testy prošly. Teď zkontroluj svou práci proti zadání, testy samy odchylky neodhalí.
+
+Původní zadání:
+{task}
+
+Tvoje změny:
+{diff}
+
+Projdi zadání požadavek po požadavku a porovnej ho s tím, co kód skutečně dělá. Zaměř se na
+oprávnění a role, okrajové případy, věci navíc, které nikdo nechtěl, a zkopírovanou logiku,
+kterou šlo sdílet. Odchylky rovnou oprav. Pak odpověz konečným shrnutím celého úkolu; pokud
+není co opravit, jen shrnutím."""
+
+
+def task_diff(changed: list[str]) -> str:
+    """Diff aktuálního úkolu proti zálohám pro /undo (po --resume v novém procesu zálohy chybí)."""
+    if not BACKUPS or not BACKUPS[-1]:
+        return "Změněné soubory (přečti si je): " + ", ".join(changed)
+    out = []
+    for path, before in BACKUPS[-1].items():
+        p = Path(path)
+        after = read_keep_eol(p)[0]
+        out += difflib.unified_diff((before or "").replace("\r\n", "\n").splitlines(), after.splitlines(),
+                                    "a/" + rel(p), "b/" + rel(p), lineterm="")
+    return clip("\n".join(out), 80_000)
+
+
 def render_plan(plan: list[Step] | None) -> str:
     if not plan:
         return "(bez plánu)"
@@ -582,6 +695,9 @@ def full_tool_ids(msgs: list[AnyMessage]) -> set[str]:
     """tool_call_id výstupů, které model uvidí celé. Od nejnovějších: přeskočí výstupy nahrazené
     novějším stejným voláním nebo novějším čtením téhož souboru, čtení souborů změněných později
     (zastaralý obsah) a vše nad rozpočet CFG.history_chars."""
+    outputs = [m for m in msgs if isinstance(m, ToolMessage)]
+    if CFG.strong and sum(len(str(m.content)) for m in outputs) <= CFG.history_chars:
+        return {m.tool_call_id for m in outputs}      # historii nepřepisovat kvůli cache
     calls = {tc["id"]: tc for tc in _tool_calls(msgs)}
     keep: set[str] = set()
     budget = CFG.history_chars
@@ -655,19 +771,29 @@ def loop_warning(msgs: list[AnyMessage]) -> str | None:
 
 # ══════════════════════════ Graf ══════════════════════════
 def build_graph(llm, checkpointer=None):
-    llm_tools = llm.bind_tools(TOOLS, parallel_tool_calls=False)   # harmony paralelní volání neumí
+    tools = [t for t in TOOLS if CFG.allow_shell or t is not run_shell]
+    if CFG.strong:
+        llm_tools = llm.bind_tools([t for t in tools if CFG.use_planner or t is not complete_step])
+    else:
+        llm_tools = llm.bind_tools(tools, parallel_tool_calls=False)   # harmony paralelní volání neumí
 
     def planner(state: State) -> dict:
         reset = {"changed_files": None, "steps": 0, "verify_attempts": 0, "approved": [],
-                 "plan_nudged": False}
+                 "plan_nudged": False, "reviewed": False}
         BACKUPS.append({})
+        if CFG.strong:
+            reset["repo_map"] = state.get("repo_map") or repo_map()
         if not CFG.use_planner:
             return {**reset, "plan": [{"text": state["task"], "status": "todo", "note": ""}]}
         resp = llm.invoke([
             SystemMessage(PLANNER_PROMPT),
-            HumanMessage(f"Úkol:\n{state['task']}\n\nMapa repozitáře:\n{repo_map()}"),
+            HumanMessage(f"Úkol:\n{state['task']}\n\nMapa repozitáře:\n{reset.get('repo_map') or repo_map()}"),
         ])
-        return {**reset, "plan": parse_plan(str(resp.content), state["task"])}
+        plan = parse_plan(str(resp.content), state["task"])
+        if CFG.strong:
+            reset["messages"] = [HumanMessage(
+                f"Plán (po dokončení každého kroku zavolej complete_step):\n{render_plan(plan)}")]
+        return {**reset, "plan": plan}
 
     def agent(state: State) -> dict:
         steps = state.get("steps", 0)
@@ -675,11 +801,18 @@ def build_graph(llm, checkpointer=None):
             return {"messages": [AIMessage(f"Zastaveno: dosažen limit {CFG.max_steps} kroků. "
                                            f"Stav plánu:\n{render_plan(state.get('plan'))}")],
                     "steps": steps + 1}
-        sys_msgs = [SystemMessage(AGENT_PROMPT.format(workdir=CFG.workdir,
-                                                      plan=render_plan(state.get("plan"))))]
-        if steps == 0:   # jedna systémová zpráva – šablona harmony bere jako instrukce jen první
+        if CFG.strong:
+            sys_msgs = [SystemMessage(STRONG_PROMPT.format(workdir=CFG.workdir,
+                                                           shell=SHELL_HINT if CFG.allow_shell else "",
+                                                           repo_map=state.get("repo_map") or ""))]
+        else:
+            sys_msgs = [SystemMessage(AGENT_PROMPT.format(workdir=CFG.workdir,
+                                                          plan=render_plan(state.get("plan"))))]
+        if steps == 0 and not CFG.strong:   # jedna systémová zpráva – šablona harmony bere jako instrukce jen první
             sys_msgs = [SystemMessage(f"{sys_msgs[0].content}\n\nMapa repozitáře:\n{repo_map()}")]
-        history = with_reasoning(compact_history(state["messages"]))
+        history = compact_history(state["messages"])
+        if not is_deepseek():      # DeepSeek dostává reasoning_content přímo, viz ReasoningChatOpenAI
+            history = with_reasoning(history)
         if w := loop_warning(history):
             history.append(HumanMessage(w))
         if (n := readonly_streak(state["messages"])) >= CFG.max_readonly_streak:
@@ -711,9 +844,14 @@ def build_graph(llm, checkpointer=None):
                     f"⚠  Agent nezměnil žádný soubor a kroky plánu {todo} nejsou hotové – "
                     "shrnutí výše nemusí odpovídat skutečnosti.", name="verify")]})
             return Command(goto=END)
+        review = None
+        if CFG.review and not state.get("reviewed") and state.get("steps", 0) < CFG.max_steps:
+            review = Command(goto="agent", update={"reviewed": True, "messages": [HumanMessage(
+                REVIEW_PROMPT.format(task=state["task"], diff=task_diff(state["changed_files"])),
+                name="review")]})
         cmd = detect_verify(state.get("changed_files") or [])
         if not cmd:
-            return Command(goto=END)
+            return review or Command(goto=END)
         try:
             r = subprocess.run(cmd, shell=True, cwd=CFG.workdir, capture_output=True, text=True,
                                timeout=CFG.shell_timeout, stdin=subprocess.DEVNULL)
@@ -721,23 +859,24 @@ def build_graph(llm, checkpointer=None):
         except subprocess.TimeoutExpired:
             ok, out = False, f"Timeout po {CFG.shell_timeout}s"
         attempts = state.get("verify_attempts", 0)
+        if ok and review:
+            return review
         if ok:
             return Command(goto=END, update={"messages": [
                 AIMessage(f"✅ Ověření prošlo (`{cmd}`)." + (
                     f"\n⚠  Ale kroky plánu {todo} nejsou označené jako hotové – úkol nemusí být kompletní."
-                    if (todo := [i for i, s in enumerate(state.get("plan") or [], 1)
-                                 if s["status"] == "todo"]) else ""), name="verify")]})
+                    if CFG.use_planner and todo else ""), name="verify")]})
         if attempts >= CFG.max_verify or state.get("steps", 0) > CFG.max_steps:
             why = (f"po {attempts} opravách" if attempts >= CFG.max_verify
                    else f"a byl dosažen limit {CFG.max_steps} kroků")
             return Command(goto=END, update={"messages": [AIMessage(
                 f"❌ Ověření `{cmd}` selhává {why}. Poslední výstup:\n"
-                f"{clip(out, 3000)}", name="verify")]})
+                f"{clip_verify(out, 3000)}", name="verify")]})
         return Command(goto="agent", update={
             "verify_attempts": attempts + 1,
             "messages": [HumanMessage(
                 f"Automatické ověření `{cmd}` SELHALO (pokus {attempts + 1}/{CFG.max_verify}). "
-                f"Oprav to:\n{clip(out, 4000)}")]})
+                f"Oprav to:\n{clip_verify(out, 4000)}")]})
 
     def plan_check(state: State) -> dict:
         todo = [i for i, s in enumerate(state.get("plan") or [], 1) if s["status"] == "todo"]
@@ -763,7 +902,7 @@ def build_graph(llm, checkpointer=None):
     g.add_node("planner", planner)
     g.add_node("agent", agent)
     g.add_node("approve", approve)
-    g.add_node("tools", ToolNode(TOOLS, handle_tool_errors=True))
+    g.add_node("tools", ToolNode(tools, handle_tool_errors=True))
     g.add_node("verify", verify)
     g.add_node("plan_check", plan_check)
     g.add_edge(START, "planner")
@@ -795,8 +934,30 @@ def load_dotenv(*dirs: Path):
     return None
 
 
+DEEPSEEK_URL = "https://api.deepseek.com"
+
+
+def base_url() -> str:
+    return os.getenv("LLM_BASE_URL") or DEEPSEEK_URL
+
+
+def is_deepseek() -> bool:
+    return urlparse(base_url()).hostname == "api.deepseek.com"
+
+
 class ReasoningChatOpenAI(ChatOpenAI):
-    """Uloží reasoning_content (llama.cpp, vLLM…) do AIMessage.additional_kwargs."""
+    """Uloží reasoning_content (DeepSeek, llama.cpp, vLLM…) do AIMessage.additional_kwargs
+    a DeepSeeku ho v dalších požadavcích vrací."""
+
+    def _get_request_payload(self, input_, *, stop=None, **kwargs):
+        payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+        # DeepSeek s nástroji vyžaduje reasoning_content u všech předchozích odpovědí (jinak 400);
+        # ChatOpenAI ho při převodu zpráv zahazuje.
+        if is_deepseek() and payload.get("tools"):
+            for src, dst in zip(self._convert_input(input_).to_messages(), payload["messages"]):
+                if isinstance(src, AIMessage):
+                    dst["reasoning_content"] = src.additional_kwargs.get("reasoning_content", "")
+        return payload
 
     def _create_chat_result(self, response, generation_info=None):
         result = super()._create_chat_result(response, generation_info)
@@ -805,17 +966,32 @@ class ReasoningChatOpenAI(ChatOpenAI):
             rc = (choice.get("message") or {}).get("reasoning_content")
             if rc:
                 gen.message.additional_kwargs["reasoning_content"] = rc
+        u = data.get("usage") or {}
+        USAGE["calls"] += 1
+        USAGE["input"] += u.get("prompt_tokens") or 0
+        USAGE["output"] += u.get("completion_tokens") or 0
+        USAGE["cached"] += (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
         return result
 
 
 def make_llm():
-    return ReasoningChatOpenAI(
-        base_url=os.getenv("LLM_BASE_URL", "https://ai.kalensky.org/v1"),
-        api_key=os.getenv("LLM_API_KEY") or os.getenv("AI_API_KEY") or "none",
-        model=os.getenv("LLM_MODEL", "gpt-oss-20b-abliterated"),
-        temperature=float(os.getenv("LLM_TEMPERATURE", "0.2")),
+    if is_deepseek():
+        key = os.getenv("DEEPSEEK_API_KEY") or os.getenv("LLM_API_KEY")
+        if not key:
+            sys.exit("Chybí DEEPSEEK_API_KEY (v .env nebo v prostředí).")
+        model = "deepseek-flash"
+        extra = {"reasoning_effort": CFG.reasoning} if CFG.reasoning else None
+    else:
+        key = os.getenv("LLM_API_KEY") or os.getenv("AI_API_KEY") or "none"
+        model = "gpt-oss-20b-abliterated"
         # gpt-oss na llama-serveru: úroveň uvažování jde do šablony harmony přes chat_template_kwargs
-        extra_body={"chat_template_kwargs": {"reasoning_effort": CFG.reasoning}} if CFG.reasoning else None,
+        extra = {"chat_template_kwargs": {"reasoning_effort": CFG.reasoning}} if CFG.reasoning else None
+    return ReasoningChatOpenAI(
+        base_url=base_url(),
+        api_key=key,
+        model=os.getenv("LLM_MODEL") or model,
+        temperature=float(os.getenv("LLM_TEMPERATURE", "0.2")),   # DeepSeek při uvažování ignoruje
+        extra_body=extra,
         timeout=900,
         max_retries=2,
     )
@@ -847,7 +1023,7 @@ def show_update(update: dict[str, Any]):
         if isinstance(data, list):      # ToolNode s více Command vrací seznam aktualizací
             data = {"messages": [m for d in data if isinstance(d, dict)
                                  for m in d.get("messages", [])]}
-        if node == "planner":
+        if node == "planner" and CFG.use_planner:
             print(f"\n{C['b']}📋 Plán:{C['x']}\n{render_plan(data.get('plan'))}")
         for m in data.get("messages", []) or []:
             if isinstance(m, AIMessage) and m.tool_calls:
@@ -862,6 +1038,8 @@ def show_update(update: dict[str, Any]):
                 print(f"\n{C['grn'] if m.name == 'verify' else ''}{m.content}{C['x']}")
             elif isinstance(m, HumanMessage) and node == "plan_check":
                 print(f"  {C['yel']}📋 Připomínka: neoznačené kroky plánu{C['x']}")
+            elif isinstance(m, HumanMessage) and m.name == "review":
+                print(f"\n{C['yel']}🔎 Ověření prošlo – agent kontroluje změny proti zadání…{C['x']}")
             elif isinstance(m, HumanMessage) and node == "verify":
                 print(f"\n{C['red']}❌ Ověření selhalo – agent opravuje…{C['x']}")
 
@@ -878,7 +1056,21 @@ def is_transient(e: BaseException) -> bool:
     return False
 
 
+def show_usage():
+    if USAGE["calls"]:
+        print(f"{C['dim']}Σ {USAGE['calls']} volání | vstup {USAGE['input']} tokenů "
+              f"(z cache {USAGE['cached']}) | výstup {USAGE['output']}{C['x']}")
+    USAGE.update(dict.fromkeys(USAGE, 0))
+
+
 def run_task(graph, inp, cfg):
+    try:
+        return _run_task(graph, inp, cfg)
+    finally:
+        show_usage()
+
+
+def _run_task(graph, inp, cfg):
     budget = float(os.getenv("LLM_RETRY_WAIT", "600"))   # celkové čekání na server, s
     waited, delay = 0.0, 30.0
     while True:
@@ -911,6 +1103,11 @@ def run_task(graph, inp, cfg):
         inp = Command(resume={"y": "yes", "a": "always"}.get(ans[:1], "no"))
 
 
+def verify_failed(graph, cfg) -> bool:
+    msgs = graph.get_state(cfg).values.get("messages") or []
+    return bool(msgs) and msgs[-1].name == "verify" and str(msgs[-1].content).startswith("❌")
+
+
 def undo():
     if not BACKUPS or not any(BACKUPS):
         print("Není co vracet.")
@@ -931,22 +1128,32 @@ def main():
     ap = argparse.ArgumentParser(description="LangGraph coding agent")
     ap.add_argument("--workdir", default=".")
     ap.add_argument("--verify", help="příkaz pro ověření, např. 'python -m pytest -x -q'")
-    ap.add_argument("--no-plan", action="store_true", help="vypnout plánovač")
+    plan = ap.add_mutually_exclusive_group()
+    plan.add_argument("--plan", action="store_true",
+                      help="zapnout plánovač (pro DeepSeek je jinak vypnutý)")
+    plan.add_argument("--no-plan", action="store_true", help="vypnout plánovač")
+    ap.add_argument("--no-shell", action="store_true", help="nedat modelu nástroj run_shell")
+    ap.add_argument("--no-review", action="store_true",
+                    help="vynechat závěrečnou kontrolu změn proti zadání (jen DeepSeek)")
     ap.add_argument("--yolo", action="store_true", help="schvalovat příkazy automaticky")
     ap.add_argument("--session", default=None, help="ID sezení k obnovení")
     ap.add_argument("--resume", action="store_true",
                     help="s --session: navázat přerušený běh (např. po výpadku serveru)")
     ap.add_argument("--max-steps", type=int, default=CFG.max_steps, help="max. volání modelu na úkol")
-    ap.add_argument("--reasoning", choices=("low", "medium", "high"),
+    ap.add_argument("--reasoning", choices=("low", "medium", "high", "max"),
                     default=os.getenv("LLM_REASONING") or None,
-                    help="úroveň uvažování gpt-oss (výchozí: $LLM_REASONING, jinak serveru)")
+                    help="úroveň uvažování modelu (výchozí: $LLM_REASONING, jinak serveru)")
     ap.add_argument("task", nargs="*", help="úkol (bez něj interaktivní režim)")
     args = ap.parse_args()
 
     CFG.workdir = Path(args.workdir).resolve()
     load_dotenv(CFG.workdir, Path.cwd(), *Path(__file__).resolve().parents)
     CFG.verify_cmd = args.verify
-    CFG.use_planner = not args.no_plan
+    if is_deepseek():
+        use_strong_profile()
+    CFG.allow_shell = not args.no_shell
+    CFG.review = CFG.strong and not args.no_review
+    CFG.use_planner = args.plan or not (args.no_plan or CFG.strong)
     CFG.max_steps = args.max_steps
     CFG.reasoning = args.reasoning or os.getenv("LLM_REASONING") or None
     saver, saver_desc = make_checkpointer()
@@ -962,12 +1169,13 @@ def main():
     if args.resume:
         if not args.session or not graph.get_state(cfg()).next:
             sys.exit("Není co navázat (chybí --session, nebo sezení doběhlo).")
-        sys.exit(0 if run_task(graph, None, cfg()) else 1)
+        ok = run_task(graph, None, cfg())
+        sys.exit(0 if ok and not verify_failed(graph, cfg()) else 1)
 
     if args.task:
         ok = run_task(graph, {"messages": [HumanMessage(" ".join(args.task))],
                               "task": " ".join(args.task), "auto_approve": auto}, cfg())
-        sys.exit(0 if ok else 1)
+        sys.exit(0 if ok and not verify_failed(graph, cfg()) else 1)
 
     print("Příkazy: /plan /undo /new /yolo /exit")
     while True:

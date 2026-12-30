@@ -5,7 +5,7 @@ import uuid
 import strawberry
 from strawberry.federation.schema_directive import Location, schema_directive
 from strawberry.directive import DirectiveLocation
-from uoishelpers.gqlpermissions import OnlyForAuthentized
+from src.GraphTypeDefinitions.OnlyForAuthentized import OnlyForAuthentized
 from uoishelpers.resolvers import getLoadersFromInfo
 
 from src.GraphTypeDefinitions.ApplicationInfo import ApplicationInfo

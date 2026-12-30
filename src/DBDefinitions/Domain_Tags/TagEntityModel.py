@@ -1,5 +1,5 @@
 from typing import Optional
-from sqlalchemy import ForeignKey
+from sqlalchemy import ForeignKey, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.DBDefinitions.BaseModel import BaseDBModel, UUIDFKey, IDType
@@ -8,6 +8,10 @@ from src.DBDefinitions.BaseModel import BaseDBModel, UUIDFKey, IDType
 class TagEntityModel(BaseDBModel):
     """Represents assignment of a specific tag to an entity."""
     __tablename__ = "tag_entities"
+    # Tentýž vlastník smí tag k entitě přiřadit jen jednou, i při souběžných požadavcích.
+    __table_args__ = (
+        UniqueConstraint("owner_id", "entity_id", "tag_id", name="uq_tag_entities_owner_entity_tag"),
+    )
 
     entity_id: Mapped[Optional[IDType]] = UUIDFKey(
         nullable=True,

@@ -2,6 +2,7 @@ import uuid
 import pytest
 import pytest_asyncio
 from sqlalchemy import inspect, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 
@@ -282,3 +283,21 @@ async def test_tag_entity_main_cli_operations(sqlite_session):
         },
     )
     assert del_res["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_same_owner_cannot_assign_tag_to_entity_twice(sqlite_session):
+    """Unikátní omezení platí pro trojici vlastník, entita, tag."""
+    tag = TagModel(name="unique_tag")
+    sqlite_session.add(tag)
+    await sqlite_session.flush()
+    entity_id, owner_id = uuid.uuid4(), uuid.uuid4()
+
+    sqlite_session.add(TagEntityModel(entity_id=entity_id, tag_id=tag.id, owner_id=owner_id))
+    sqlite_session.add(TagEntityModel(entity_id=entity_id, tag_id=tag.id, owner_id=uuid.uuid4()))
+    sqlite_session.add(TagEntityModel(entity_id=uuid.uuid4(), tag_id=tag.id, owner_id=owner_id))
+    await sqlite_session.commit()
+
+    sqlite_session.add(TagEntityModel(entity_id=entity_id, tag_id=tag.id, owner_id=owner_id))
+    with pytest.raises(IntegrityError):
+        await sqlite_session.commit()

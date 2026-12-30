@@ -13,6 +13,8 @@ sqlalchemy_utils
 pydantic
 starlette
 strawberry-graphql
+# strawberry s graphql-core 3.3 neumi nacist role (dotaz v uoishelpers pada na "Invalid AST Node")
+graphql-core<3.3
 aiodataloader
 pyjwt[crypto]
 

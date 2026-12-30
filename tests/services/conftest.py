@@ -2,11 +2,13 @@
 
 import uuid
 
+import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from src.Dataloaders import LoaderMap
 from src.DBDefinitions import BaseDBModel
+from src.ServiceDefinitions.Domain_Tags import TaggableEntities
 from src.ServiceDefinitions.ServiceContext import ServiceContext
 
 TAG_TEST_USER_ID = uuid.UUID('11111111-2222-3333-4444-555555555555')
@@ -28,3 +30,12 @@ async def tag_ctx():
         )
 
     await engine.dispose()
+
+@pytest.fixture(autouse=True)
+def entity_is_visible(monkeypatch):
+    """Ověření entity v cizí službě má vlastní testy (test_taggable_entities.py)."""
+
+    async def ensure_taggable(ctx, entity_type_id, entity_id):
+        return None
+
+    monkeypatch.setattr(TaggableEntities, 'ensure_taggable', ensure_taggable)
